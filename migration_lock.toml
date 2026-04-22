@@ -1,0 +1,338 @@
+"use client";
+import { useState } from "react";
+
+type Parametro  = { nome: string; valor: string; referencia?: string; status: string; interpretacao: string };
+type Acao       = { prioridade: string; acao: string; justificativa: string; prazo?: string; responsavel?: string; escopo?: string };
+type HistItem   = { amostra: string; data: string; status: string; Fe: number; Si: number; K: number; Ca: number; viscosidade: number; tbn: number; fuligem: number };
+type ContextoHist  = { total_laudos_anteriores: number; tendencia_geral: string; principais_mudancas: string[]; alertas_recorrentes: string[] };
+type ContextoFrota = { problemas_compartilhados: string[]; posicao_relativa: string; acoes_sistemicas_recomendadas: string[] };
+type Result     = Record<string, unknown>;
+
+const SC:Record<string,string> = { normal:"var(--green)", atencao:"var(--yellow)", critico:"var(--red)" };
+const SL:Record<string,string> = { normal:"✅ Normal", atencao:"⚠️ Atenção", critico:"🔴 Crítico" };
+const TEND:Record<string,{icon:string;color:string}> = {
+  melhora:       { icon:"📈", color:"var(--green)"  },
+  estavel:       { icon:"➡️", color:"var(--muted)"  },
+  piora:         { icon:"📉", color:"var(--red)"    },
+  primeiro_laudo:{ icon:"🆕", color:"var(--blue)"   },
+};
+const PL:Record<string,{label:string;c:string;bg:string;i:string}> = {
+  imediata:    { label:"Imediata",    c:"var(--red)",    bg:"rgba(239,68,68,0.1)",   i:"🚨" },
+  curto_prazo: { label:"Curto Prazo", c:"var(--yellow)", bg:"rgba(234,179,8,0.1)",   i:"⚡" },
+  medio_prazo: { label:"Médio Prazo", c:"#FFB347",       bg:"rgba(255,179,71,0.1)",  i:"📋" },
+  preventiva:  { label:"Preventiva",  c:"var(--green)",  bg:"rgba(34,197,94,0.1)",   i:"🛡️" },
+};
+const PORD = ["imediata","curto_prazo","medio_prazo","preventiva"];
+
+function Badge({ status }:{ status:string }) {
+  const c = SC[status]||"var(--muted)";
+  return <span style={{display:"inline-block",padding:"3px 12px",borderRadius:99,background:`${c}20`,color:c,fontWeight:700,fontSize:11,letterSpacing:1,textTransform:"uppercase"}}>{SL[status]||status}</span>;
+}
+function PBadge({ p }:{ p:string }) {
+  const x = PL[p]||PL.preventiva;
+  return <span style={{display:"inline-block",padding:"4px 12px",borderRadius:99,background:x.bg,color:x.c,fontWeight:700,fontSize:11}}>{x.i} {x.label}</span>;
+}
+function ScopeBadge({ escopo }:{ escopo?:string }) {
+  if (!escopo) return null;
+  const isFleet = escopo === "frota";
+  return <span style={{display:"inline-block",padding:"2px 10px",borderRadius:99,background:isFleet?"rgba(99,102,241,0.15)":"rgba(56,189,248,0.1)",color:isFleet?"#818cf8":"var(--blue)",fontWeight:700,fontSize:10,letterSpacing:0.5}}>{isFleet?"🚌 FROTA":"🔧 INDIVIDUAL"}</span>;
+}
+
+function ParamCard({ p }:{ p:Parametro }) {
+  const c = SC[p.status]||"var(--muted)";
+  return (
+    <div style={{background:"var(--card)",border:"1px solid var(--border)",borderLeft:`3px solid ${c}`,borderRadius:10,padding:"14px 16px",marginBottom:8}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
+        <div>
+          <div style={{fontWeight:700,fontSize:14}}>{p.nome}</div>
+          <div style={{color:"var(--muted)",fontSize:12,marginTop:2}}>
+            Medido: <strong style={{color:"var(--text)"}}>{p.valor}</strong>
+            {p.referencia && <> · Ref: {p.referencia}</>}
+          </div>
+        </div>
+        <Badge status={p.status}/>
+      </div>
+      <div style={{color:"var(--muted)",fontSize:12,lineHeight:1.5}}>{p.interpretacao}</div>
+    </div>
+  );
+}
+
+function AcaoCard({ a, idx }:{ a:Acao; idx:number }) {
+  return (
+    <div style={{background:"var(--card)",border:"1px solid var(--border)",borderRadius:12,padding:"18px 20px",marginBottom:12}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:10,flexWrap:"wrap"}}>
+        <div style={{width:28,height:28,borderRadius:"50%",background:"rgba(255,107,53,0.15)",color:"var(--accent)",fontWeight:900,fontSize:13,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>{idx+1}</div>
+        <PBadge p={a.prioridade}/>
+        <ScopeBadge escopo={a.escopo}/>
+      </div>
+      <div style={{fontWeight:700,fontSize:15,marginBottom:6}}>{a.acao}</div>
+      <div style={{color:"var(--muted)",fontSize:13,marginBottom:8,lineHeight:1.5}}>{a.justificativa}</div>
+      <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+        {a.prazo      && <div style={{fontSize:12,color:"#FFB347"}}>⏱ <strong>Prazo:</strong> {a.prazo}</div>}
+        {a.responsavel && <div style={{fontSize:12,color:"#FFB347"}}>👤 <strong>Responsável:</strong> {a.responsavel}</div>}
+      </div>
+    </div>
+  );
+}
+
+function TrendBar({ values, label, colors, unit="" }:{ values:{val:number;label:string}[]; label:string; colors:string[]; unit?:string }) {
+  const max = Math.max(...values.map(v=>v.val), 1);
+  return (
+    <div style={{background:"var(--card)",border:"1px solid var(--border)",borderRadius:10,padding:"12px 14px"}}>
+      <div style={{color:"var(--muted)",fontSize:11,letterSpacing:1,marginBottom:10,fontWeight:700}}>{label}</div>
+      <div style={{display:"flex",gap:8,alignItems:"flex-end",height:60}}>
+        {values.map((v,i)=>(
+          <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
+            <div style={{fontSize:10,color:colors[i]||"var(--text)",fontWeight:700}}>{v.val}{unit}</div>
+            <div style={{width:"100%",background:"var(--border)",borderRadius:4,height:40,display:"flex",alignItems:"flex-end"}}>
+              <div style={{width:"100%",height:`${(v.val/max)*100}%`,background:colors[i]||"var(--accent)",borderRadius:4,minHeight:3}}/>
+            </div>
+            <div style={{fontSize:9,color:"var(--muted)",textAlign:"center"}}>{v.label}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function ResultView({ result, reportId, contextInfo }:{ result:Result; reportId?:string|null; contextInfo?:{vehicleHistoryCount:number;fleetSiblingsCount:number} }) {
+  const [tab, setTab] = useState("parametros");
+  const overallColor = SC[result.status_geral as string]||"var(--muted)";
+  const params  = (result.parametros   as Parametro[])||[];
+  const hist    = (result.historico    as HistItem[])||[];
+  const acoes   = [...((result.plano_de_acao as Acao[])||[])].sort((a,b)=>PORD.indexOf(a.prioridade)-PORD.indexOf(b.prioridade));
+  const criticos = params.filter(p=>p.status==="critico");
+  const atencao  = params.filter(p=>p.status==="atencao");
+  const normais  = params.filter(p=>p.status==="normal");
+  const ctxHist  = result.contexto_historico  as ContextoHist|undefined;
+  const ctxFrota = result.contexto_frota      as ContextoFrota|undefined;
+  const hasTrend = hist.length > 1;
+  const hasFleetCtx = ctxFrota && (ctxFrota.problemas_compartilhados?.length > 0 || ctxFrota.acoes_sistemicas_recomendadas?.length > 0);
+  const trendColors = ["#6366f1","#38BDF8","#FF6B35","#22C55E"];
+  const tendInfo = TEND[(ctxHist?.tendencia_geral||"primeiro_laudo")];
+  const acoesFrequencia = acoes.filter(a=>a.escopo==="frota");
+
+  const tabs = [
+    ...(hasTrend||ctxHist ? [{key:"historico",label:"📈 Histórico"}] : []),
+    ...(hasFleetCtx        ? [{key:"frota",    label:"🚌 Frota"}]    : []),
+    {key:"parametros",     label:"📊 Parâmetros"},
+    {key:"diagnostico",    label:"🔬 Diagnóstico"},
+    {key:"plano",          label:"📋 Plano de Ação"},
+  ];
+
+  return (
+    <div className="fade-in">
+      {/* Banner */}
+      <div style={{background:"linear-gradient(135deg,var(--card),var(--card2))",border:`1px solid ${overallColor}40`,borderLeft:`4px solid ${overallColor}`,borderRadius:14,padding:"20px 24px",marginBottom:16}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8,flexWrap:"wrap"}}>
+          <Badge status={result.status_geral as string}/>
+          {result.data_amostra  && <span style={{color:"var(--muted)",fontSize:12}}>📅 {result.data_amostra as string}</span>}
+          {result.laboratorio   && <span style={{color:"var(--muted)",fontSize:12}}>🏭 {result.laboratorio as string}</span>}
+          {reportId             && <span style={{color:"var(--muted)",fontSize:11,marginLeft:"auto"}}>ID: {reportId}</span>}
+        </div>
+        <div style={{fontWeight:700,fontSize:15,marginBottom:4}}>{result.equipamento as string}</div>
+        {result.unidade && <div style={{color:"var(--muted)",fontSize:12,marginBottom:4}}>📍 {result.unidade as string}</div>}
+        {(result.chassi||result.frota) && (
+          <div style={{color:"var(--muted)",fontSize:12,marginBottom:8}}>
+            {result.chassi && <span>🔩 Chassi: {result.chassi as string}</span>}
+            {result.chassi && result.frota && <span> · </span>}
+            {result.frota  && <span>🏷 Frota: {result.frota as string}</span>}
+          </div>
+        )}
+        <div style={{color:"var(--muted)",fontSize:13,lineHeight:1.6}}>{result.resumo_executivo as string}</div>
+      </div>
+
+      {/* Context pills */}
+      {contextInfo && (
+        <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+          <span style={{background:"rgba(99,102,241,0.12)",color:"#818cf8",borderRadius:99,padding:"5px 14px",fontSize:12,fontWeight:700}}>
+            📚 {contextInfo.vehicleHistoryCount} laudo(s) anterior(es) deste veículo
+          </span>
+          <span style={{background:"rgba(56,189,248,0.1)",color:"var(--blue)",borderRadius:99,padding:"5px 14px",fontSize:12,fontWeight:700}}>
+            🚌 {contextInfo.fleetSiblingsCount} outro(s) veículo(s) na frota
+          </span>
+          {ctxHist && tendInfo && (
+            <span style={{background:`${tendInfo.color}15`,color:tendInfo.color,borderRadius:99,padding:"5px 14px",fontSize:12,fontWeight:700}}>
+              {tendInfo.icon} Tendência: {ctxHist.tendencia_geral.replace("_"," ")}
+            </span>
+          )}
+          {acoesFrequencia.length > 0 && (
+            <span style={{background:"rgba(239,68,68,0.1)",color:"var(--red)",borderRadius:99,padding:"5px 14px",fontSize:12,fontWeight:700}}>
+              🚨 {acoesFrequencia.length} ação(ões) para toda a frota
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Stats */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:20}}>
+        {[{l:"Críticos",c:criticos.length,col:"var(--red)",bg:"rgba(239,68,68,0.1)"},{l:"Atenção",c:atencao.length,col:"var(--yellow)",bg:"rgba(234,179,8,0.1)"},{l:"Normais",c:normais.length,col:"var(--green)",bg:"rgba(34,197,94,0.1)"}].map(s=>(
+          <div key={s.l} style={{background:s.bg,border:`1px solid ${s.col}30`,borderRadius:10,padding:12,textAlign:"center"}}>
+            <div style={{color:s.col,fontSize:28,fontWeight:900,lineHeight:1}}>{s.c}</div>
+            <div style={{color:s.col,fontSize:11,marginTop:4}}>{s.l}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:"flex",gap:3,marginBottom:20,background:"var(--card2)",borderRadius:10,padding:4,overflowX:"auto"}}>
+        {tabs.map(t=>(
+          <button key={t.key} onClick={()=>setTab(t.key)} style={{flex:"0 0 auto",padding:"9px 12px",borderRadius:8,border:"none",background:tab===t.key?"var(--accent)":"transparent",color:tab===t.key?"#fff":"var(--muted)",fontFamily:"inherit",fontWeight:700,fontSize:11,cursor:"pointer",transition:"all 0.2s",whiteSpace:"nowrap"}}>{t.label}</button>
+        ))}
+      </div>
+
+      {/* Tab: Histórico */}
+      {tab==="historico" && (
+        <div className="fade-in">
+          {ctxHist && (
+            <div style={{background:"rgba(99,102,241,0.08)",border:"1px solid rgba(99,102,241,0.2)",borderRadius:12,padding:"16px 20px",marginBottom:16}}>
+              <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+                <span style={{fontSize:20}}>{tendInfo?.icon}</span>
+                <div style={{fontWeight:700,fontSize:14,color:tendInfo?.color}}>Tendência: {ctxHist.tendencia_geral.replace("_"," ").toUpperCase()}</div>
+                <span style={{color:"var(--muted)",fontSize:12,marginLeft:"auto"}}>{ctxHist.total_laudos_anteriores} laudo(s) anterior(es)</span>
+              </div>
+              {ctxHist.principais_mudancas?.length>0 && (
+                <div style={{marginBottom:10}}>
+                  <div style={{color:"var(--muted)",fontSize:11,letterSpacing:1,marginBottom:6}}>PRINCIPAIS MUDANÇAS</div>
+                  {ctxHist.principais_mudancas.map((m,i)=><div key={i} style={{color:"var(--text)",fontSize:13,marginBottom:4,paddingLeft:10,borderLeft:"2px solid #818cf840"}}>· {m}</div>)}
+                </div>
+              )}
+              {ctxHist.alertas_recorrentes?.length>0 && (
+                <div>
+                  <div style={{color:"var(--red)",fontSize:11,letterSpacing:1,marginBottom:6}}>⚠️ ALERTAS RECORRENTES</div>
+                  {ctxHist.alertas_recorrentes.map((a,i)=><div key={i} style={{color:"var(--red)",fontSize:13,marginBottom:4,paddingLeft:10,borderLeft:"2px solid rgba(239,68,68,0.3)",opacity:0.85}}>· {a}</div>)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasTrend && (
+            <>
+              <div style={{display:"flex",gap:10,marginBottom:12,flexWrap:"wrap"}}>
+                {hist.map((h,i)=>(
+                  <div key={i} style={{display:"flex",alignItems:"center",gap:6}}>
+                    <div style={{width:10,height:10,borderRadius:2,background:trendColors[i]}}/>
+                    <span style={{color:"var(--muted)",fontSize:11}}>{h.data} ({h.status})</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:16}}>
+                <TrendBar label="FERRO Fe (ppm)" colors={trendColors} values={hist.map(h=>({val:h.Fe,label:h.data.split("/")[0]}))}/>
+                <TrendBar label="SILÍCIO Si (ppm)" colors={trendColors} values={hist.map(h=>({val:h.Si,label:h.data.split("/")[0]}))}/>
+                <TrendBar label="POTÁSSIO K (ppm)" colors={trendColors} values={hist.map(h=>({val:h.K,label:h.data.split("/")[0]}))}/>
+                <TrendBar label="CÁLCIO Ca (ppm)" colors={trendColors} values={hist.map(h=>({val:h.Ca,label:h.data.split("/")[0]}))}/>
+              </div>
+              <div style={{background:"var(--card)",border:"1px solid var(--border)",borderRadius:12,padding:16,overflowX:"auto"}}>
+                <div style={{color:"var(--muted)",fontSize:11,letterSpacing:1.5,marginBottom:12,fontWeight:700}}>📋 HISTÓRICO COMPLETO</div>
+                <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+                  <thead>
+                    <tr>{["Data","Status","Fe","Si","K","Ca","Visc.","TBN","Fuligem"].map(h=>(
+                      <th key={h} style={{color:"var(--muted)",fontWeight:700,padding:"6px 8px",textAlign:"left",borderBottom:"1px solid var(--border)",whiteSpace:"nowrap"}}>{h}</th>
+                    ))}</tr>
+                  </thead>
+                  <tbody>
+                    {hist.map((h,i)=>(
+                      <tr key={i} style={{background:i===hist.length-1?"rgba(255,107,53,0.06)":"transparent"}}>
+                        <td style={{padding:"8px",fontWeight:i===hist.length-1?700:400}}>{h.data}</td>
+                        <td style={{padding:"8px",color:h.status==="Normal"?"var(--green)":"var(--yellow)",fontWeight:700}}>{h.status}</td>
+                        <td style={{padding:"8px",color:h.Fe>50?"var(--red)":h.Fe>30?"var(--yellow)":"var(--green)",fontWeight:700}}>{h.Fe}</td>
+                        <td style={{padding:"8px",color:h.Si>20?"var(--yellow)":"var(--green)",fontWeight:700}}>{h.Si}</td>
+                        <td style={{padding:"8px",color:h.K>20?"var(--yellow)":"var(--green)",fontWeight:700}}>{h.K}</td>
+                        <td style={{padding:"8px",color:h.Ca<2000?"var(--red)":h.Ca<2500?"var(--yellow)":"var(--green)",fontWeight:700}}>{h.Ca?.toLocaleString()}</td>
+                        <td style={{padding:"8px",color:h.viscosidade<14.3?"var(--yellow)":"var(--green)"}}>{h.viscosidade}</td>
+                        <td style={{padding:"8px"}}>{h.tbn}</td>
+                        <td style={{padding:"8px",color:h.fuligem>1.5?"var(--yellow)":"var(--green)"}}>{h.fuligem}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Frota */}
+      {tab==="frota" && ctxFrota && (
+        <div className="fade-in">
+          <div style={{background:"rgba(99,102,241,0.08)",border:"1px solid rgba(99,102,241,0.2)",borderRadius:12,padding:"16px 20px",marginBottom:14}}>
+            <div style={{color:"#818cf8",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:6}}>🚌 POSIÇÃO NA FROTA</div>
+            <div style={{color:"var(--text)",fontWeight:700,fontSize:15}}>{ctxFrota.posicao_relativa?.toUpperCase()}</div>
+          </div>
+
+          {ctxFrota.problemas_compartilhados?.length>0 && (
+            <div style={{background:"var(--card)",border:"1px solid var(--border)",borderRadius:12,padding:"16px 20px",marginBottom:12}}>
+              <div style={{color:"var(--yellow)",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:12}}>⚠️ PROBLEMAS COMPARTILHADOS COM OUTROS VEÍCULOS</div>
+              {ctxFrota.problemas_compartilhados.map((p,i)=>(
+                <div key={i} style={{color:"var(--text)",fontSize:13,marginBottom:8,paddingLeft:12,borderLeft:"2px solid rgba(234,179,8,0.5)",lineHeight:1.5}}>· {p}</div>
+              ))}
+            </div>
+          )}
+
+          {ctxFrota.acoes_sistemicas_recomendadas?.length>0 && (
+            <div style={{background:"rgba(99,102,241,0.06)",border:"1px solid rgba(99,102,241,0.2)",borderRadius:12,padding:"16px 20px"}}>
+              <div style={{color:"#818cf8",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:12}}>🛠️ AÇÕES SISTÊMICAS — APLICAR A TODA A FROTA</div>
+              {ctxFrota.acoes_sistemicas_recomendadas.map((a,i)=>(
+                <div key={i} style={{background:"var(--card2)",borderRadius:8,padding:"10px 14px",marginBottom:8,fontSize:13,lineHeight:1.5}}>
+                  <span style={{color:"#818cf8",fontWeight:700,marginRight:8}}>{i+1}.</span>{a}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Parâmetros */}
+      {tab==="parametros" && (
+        <div className="fade-in">
+          {criticos.length>0 && <><div style={{color:"var(--red)",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:10}}>🔴 CRÍTICOS</div>{criticos.map((p,i)=><ParamCard key={i} p={p}/>)}</>}
+          {atencao.length>0  && <><div style={{color:"var(--yellow)",fontWeight:700,fontSize:11,letterSpacing:1.5,margin:"16px 0 10px"}}>⚠️ ATENÇÃO</div>{atencao.map((p,i)=><ParamCard key={i} p={p}/>)}</>}
+          {normais.length>0  && <><div style={{color:"var(--green)",fontWeight:700,fontSize:11,letterSpacing:1.5,margin:"16px 0 10px"}}>✅ NORMAIS</div>{normais.map((p,i)=><ParamCard key={i} p={p}/>)}</>}
+        </div>
+      )}
+
+      {/* Tab: Diagnóstico */}
+      {tab==="diagnostico" && (
+        <div className="fade-in">
+          {[{title:"🔴 PROBLEMAS IDENTIFICADOS",items:(result.diagnostico as Record<string,string[]>)?.problemas_identificados,c:"var(--red)"},
+            {title:"⚠️ CAUSAS PROVÁVEIS",items:(result.diagnostico as Record<string,string[]>)?.causas_previstas,c:"var(--yellow)"}].map(sec=>(
+            <div key={sec.title} style={{background:"var(--card)",border:"1px solid var(--border)",borderRadius:12,padding:18,marginBottom:12}}>
+              <div style={{color:sec.c,fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:12}}>{sec.title}</div>
+              {sec.items?.map((it,i)=><div key={i} style={{color:"var(--text)",fontSize:13,marginBottom:8,paddingLeft:12,borderLeft:`2px solid ${sec.c}50`,lineHeight:1.5}}>· {it}</div>)}
+            </div>
+          ))}
+          <div style={{background:"rgba(239,68,68,0.06)",border:"1px solid rgba(239,68,68,0.2)",borderRadius:12,padding:18}}>
+            <div style={{color:"var(--red)",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:12}}>🚨 RISCOS SE NÃO TRATADO</div>
+            {(result.diagnostico as Record<string,string[]>)?.riscos?.map((x,i)=>(
+              <div key={i} style={{color:"var(--red)",fontSize:13,marginBottom:6,opacity:0.85,paddingLeft:12,borderLeft:"2px solid rgba(239,68,68,0.4)"}}>· {x}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Plano */}
+      {tab==="plano" && (
+        <div className="fade-in">
+          {acoesFrequencia.length>0 && (
+            <div style={{background:"rgba(99,102,241,0.08)",border:"1px solid rgba(99,102,241,0.2)",borderRadius:10,padding:"10px 16px",marginBottom:16,fontSize:12,color:"#818cf8",fontWeight:700}}>
+              🚌 {acoesFrequencia.length} ação(ões) marcada(s) como <strong>FROTA</strong> — devem ser aplicadas a todos os veículos da unidade
+            </div>
+          )}
+          {acoes.map((a,i)=><AcaoCard key={i} a={a} idx={i}/>)}
+          {result.proxima_analise && (
+            <div style={{background:"var(--card2)",border:"1px solid var(--border)",borderRadius:12,padding:"16px 20px",marginTop:20}}>
+              <div style={{color:"var(--accent)",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:6}}>📅 PRÓXIMA COLETA</div>
+              <div style={{color:"var(--text)",fontSize:13,lineHeight:1.6}}>{result.proxima_analise as string}</div>
+            </div>
+          )}
+          {result.observacoes_adicionais && (
+            <div style={{background:"var(--card2)",border:"1px solid var(--border)",borderRadius:12,padding:"16px 20px",marginTop:10}}>
+              <div style={{color:"var(--accent)",fontWeight:700,fontSize:11,letterSpacing:1.5,marginBottom:6}}>📝 OBSERVAÇÕES</div>
+              <div style={{color:"var(--muted)",fontSize:13,lineHeight:1.6}}>{result.observacoes_adicionais as string}</div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

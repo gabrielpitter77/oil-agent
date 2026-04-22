@@ -1,0 +1,32 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Report {
+  id            String   @id @default(cuid())
+  createdAt     DateTime @default(now())
+  filename      String
+
+  // Identity fields — used to find history and fleet siblings
+  chassi        String?  // e.g. "TDO 8D02" — links same vehicle across reports
+  frota         String?  // e.g. "25F72"    — links fleet (same garage/client)
+  unidade       String?  // e.g. "Morro Alto - SARITUR"
+  equipamento   String
+  dataAmostra   String?
+  laboratorio   String?
+
+  statusGeral   String   // normal | atencao | critico
+  resumo        String   @db.Text
+  resultJson    Json
+
+  @@index([chassi])
+  @@index([frota])
+  @@index([unidade])
+  @@map("reports")
+}
